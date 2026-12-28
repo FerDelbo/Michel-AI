@@ -10,7 +10,7 @@ import psycopg
 import pytest
 
 from emporio_agent.db.connection import get_connection
-from emporio_agent.ingestion.load_csv import UNRELIABLE_DESCRIPTION_IDS
+from emporio_agent.ingestion.cleaning import UNRELIABLE_DESCRIPTION_IDS
 
 
 @pytest.fixture(scope="module")
@@ -105,6 +105,19 @@ def test_identidade_gravada_normalizada(conn):
     assert row == ("67984321098", "pedro.oliveira@jmail.com")
 
 
-def test_specs_consultavel_como_jsonb(conn):
-    nylon = scalar(conn, "SELECT count(*) FROM products WHERE specs->>'strings' = 'nylon'")
-    assert nylon > 0
+def test_specs_normalizadas_no_banco(conn):
+    # Yamaha F310 (87): "strings": "steel" no CSV → material em português
+    specs = scalar(conn, "SELECT specs FROM products WHERE product_id = 87")
+    assert specs["string_material"] == "aço"
+    assert specs["electronics"] is False
+    assert "strings" not in specs
+
+
+def test_specs_filtraveis_por_tipo(conn):
+    eletroacusticos = scalar(
+        conn, "SELECT count(*) FROM products WHERE (specs->>'electronics')::boolean"
+    )
+    seis_cordas = scalar(
+        conn, "SELECT count(*) FROM products WHERE (specs->>'string_count')::int = 6"
+    )
+    assert eletroacusticos > 0 and seis_cordas == 5

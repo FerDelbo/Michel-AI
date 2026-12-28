@@ -1,7 +1,11 @@
-"""Ingestão dos CSVs de data/ no PostgreSQL.
+"""Pipeline de ingestão: CSVs de data/ → PostgreSQL.
 
-Recria o schema (db/schema.sql) e carrega todas as tabelas numa única transação:
-se qualquer linha falhar na validação, nada é gravado.
+    1. validar   Pydantic: tipo e formato        → erro grave REJEITA tudo
+    2. limpar    defeitos com correção segura    → ANULA ou CORRIGE (cleaning.py)
+    3. checar    inconsistências sem correção    → REGISTRA (checks.py)
+    4. carregar  schema recriado + inserts       → numa única transação
+
+Ao final gera docs/data_quality_report.md. Os CSVs (camada bruta) nunca são alterados.
 
 Uso:  uv run python -m emporio_agent.ingestion.load_csv
 """
@@ -16,6 +20,8 @@ from pydantic import BaseModel, ValidationError
 
 from emporio_agent.config import DATA_DIR, PROJECT_ROOT
 from emporio_agent.db.connection import get_connection
+from emporio_agent.ingestion.checks import run_checks
+from emporio_agent.ingestion.cleaning import CleaningError, clean_products
 from emporio_agent.ingestion.models import (
     Category,
     Customer,
@@ -24,14 +30,12 @@ from emporio_agent.ingestion.models import (
     Product,
     Promotion,
 )
+from emporio_agent.ingestion.quality import Issue
+from emporio_agent.ingestion.report import write_report
 
 SCHEMA_FILE = PROJECT_ROOT / "db" / "schema.sql"
+REPORT_FILE = PROJECT_ROOT / "docs" / "data_quality_report.md"
 CSV_PREFIX = "desafio_tecnico_ai_eng - "
-
-# Produtos cuja descrição contradiz o nome e/ou as specs (ex.: "Music Man Bass 1X" descrito
-# como "Fender Jazz Bass"). A descrição é anulada na carga para não contaminar a busca nem as
-# respostas do agente; o CSV original segue intacto. Motivo de cada id em docs/DATA_NOTES.md.
-UNRELIABLE_DESCRIPTION_IDS = frozenset({135, 136, 137, 139, 140, 142, 144})
 
 # ordem respeita as foreign keys
 TABLES: list[tuple[str, type[BaseModel]]] = [
@@ -43,9 +47,14 @@ TABLES: list[tuple[str, type[BaseModel]]] = [
     ("order_items", OrderItem),
 ]
 
+Data = dict[str, list[dict]]
+
 
 class IngestionError(Exception):
     pass
+
+
+# --- 1. validar -------------------------------------------------------------
 
 
 def read_rows[M: BaseModel](path: Path, model: type[M]) -> list[M]:
@@ -63,13 +72,26 @@ def read_rows[M: BaseModel](path: Path, model: type[M]) -> list[M]:
     return rows
 
 
-def to_record(table: str, row: BaseModel) -> dict:
-    record = row.model_dump()
-    if table == "products":
-        record["specs"] = Jsonb(record["specs"])
-        if row.product_id in UNRELIABLE_DESCRIPTION_IDS:
-            record["description"] = None
-    return record
+def extract(data_dir: Path) -> Data:
+    return {
+        table: [row.model_dump() for row in read_rows(data_dir / f"{CSV_PREFIX}{table}.csv", model)]
+        for table, model in TABLES
+    }
+
+
+# --- 2. limpar + 3. checar ----------------------------------------------------
+
+
+def transform(data: Data) -> tuple[Data, list[Issue]]:
+    try:
+        products, issues = clean_products(data["products"])
+    except CleaningError as exc:
+        raise IngestionError(f"products.csv: {exc}") from exc
+    cleaned = {**data, "products": products}
+    return cleaned, issues + run_checks(cleaned)
+
+
+# --- 4. carregar ---------------------------------------------------------------
 
 
 def insert(conn: psycopg.Connection, table: str, records: list[dict]) -> None:
@@ -80,22 +102,29 @@ def insert(conn: psycopg.Connection, table: str, records: list[dict]) -> None:
         cur.executemany(sql, records)
 
 
-def load_all(data_dir: Path = DATA_DIR) -> dict[str, int]:
-    parsed = {
-        table: read_rows(data_dir / f"{CSV_PREFIX}{table}.csv", model) for table, model in TABLES
-    }
+def load(data: Data) -> dict[str, int]:
     counts = {}
     with get_connection(with_vector=False) as conn, conn.transaction():
         conn.execute(SCHEMA_FILE.read_text(encoding="utf-8"))
-        for table, rows in parsed.items():
-            insert(conn, table, [to_record(table, r) for r in rows])
-            counts[table] = len(rows)
+        for table, _ in TABLES:
+            records = data[table]
+            if table == "products":
+                records = [{**r, "specs": Jsonb(r["specs"])} for r in records]
+            insert(conn, table, records)
+            counts[table] = len(records)
     return counts
+
+
+def run_pipeline(data_dir: Path = DATA_DIR, report_file: Path = REPORT_FILE) -> list[Issue]:
+    data, issues = transform(extract(data_dir))
+    counts = load(data)
+    write_report(report_file, issues, counts)
+    return issues
 
 
 def main() -> int:
     try:
-        counts = load_all()
+        issues = run_pipeline()
     except IngestionError as exc:
         print(f"Erro de validação nos CSVs, nada foi gravado:\n{exc}")
         return 1
@@ -103,10 +132,12 @@ def main() -> int:
         print(f"Erro no banco, nada foi gravado: {exc}")
         return 1
 
-    print("Ingestão concluída:")
-    for table, n in counts.items():
-        print(f"  {table:<12} {n:>4} linhas")
-    print(f"  ({len(UNRELIABLE_DESCRIPTION_IDS)} descrições não confiáveis anuladas)")
+    print("Ingestão concluída. Problemas de qualidade:")
+    for issue in issues:
+        print(
+            f"  [{issue.severity:<5}] {issue.treatment:<10} {issue.rule} ({len(issue.record_ids)})"
+        )
+    print(f"Relatório: {REPORT_FILE.relative_to(PROJECT_ROOT)}")
     return 0
 
 
