@@ -1,0 +1,13 @@
+Auditoria dos dados
+as descrições presentes na tabela "products" e os specs estão com algumas divergencias, a idiea do specs e trazer a descrição de uma maneira mais estruturada que um texto para organizar as caracteristicas dos produtos.
+As divergencias em questão são em Music Man Bass 1X que  cita "Fender Jazz Bass" e corpo Alder no specs aparece Ash, Ibanez Bass 2X cita o modelo "Precision" no specs é Fender
+Yamaha Bass 3X  cita "Ibanez", 5 cordas no specs aparece 4, Bateria Yamaha Kit 1 cita "Pearl Export" com cascos Poplar e no specs Maplem Bateria Pearl Kit 2  cita "Tama" com cascos Birch e no specs Maple, Korg Synth 1 Pro  cita "Roland" de  88 teclas já no specs: 61 e Roland Synth 3 Pro  cita "teclado arranjador Yamaha" e no specs: Synthesizer
+Outro porblema nessa tabela esta em alguns status e disponibilidade de produtos, visto que na politica não diz sobre comming_soon e discontinued
+
+algumas categoria não tem produto, isso nção é um problema e pode estar modelado no banco
+
+Exitem ao todo 25 tipos de promoções mas nõa são todas ativas, deve ser colocado uma restrição que um porduto não possa ter mais de um apromoção como ativa
+
+Problema grande está na tabela orders, que contem alguns diferenças entre os preços, mas a tabela só armazena o valor final
+
+Existe um cliente com cadastrto duplicado

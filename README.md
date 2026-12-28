@@ -44,4 +44,28 @@ cp .env.example .env              # preencha GOOGLE_API_KEY
 uv sync                           # instala dependências
 docker compose up -d --wait       # sobe Postgres + pgvector
 uv run python -m emporio_agent.db.check   # valida conexão e extensões
+uv run python -m emporio_agent.ingestion.load_csv   # cria o schema e carrega os CSVs
+uv run pytest                     # testes (os de integração exigem o banco populado)
 ```
+
+## Dados
+
+A ingestão é um pipeline em quatro etapas (`src/emporio_agent/ingestion/`):
+
+```
+CSV (bruto, intocado) → 1. validar → 2. limpar → 3. checar → 4. carregar → Postgres
+                         Pydantic     anula/       registra     transação
+                         (rejeita)    corrige      (relatório)  única
+```
+
+A decisão central foi separar **cenários de negócio** de **defeitos de dados**. Produtos
+descontinuados, promoções expiradas e estoque zerado são situações reais que o manual de
+políticas manda o agente tratar, então ficam intactos. Descrições que contradizem o produto,
+specs inconsistentes e totais divergentes são defeitos e recebem um tratamento declarado:
+anulado, corrigido ou registrado.
+
+- [docs/data_quality_report.md](docs/data_quality_report.md): relatório **gerado** a cada ingestão
+- [docs/DATA_NOTES.md](docs/DATA_NOTES.md): classificação, decisões e suposições
+
+A view `vw_catalogo` centraliza as regras de disponibilidade e de preço (promoção ativa e
+desconto do PIX, que não acumula com promoção, conforme a política 6.2).
